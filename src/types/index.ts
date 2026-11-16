@@ -141,6 +141,12 @@ export interface CostRecord {
   triggeredBy?: string;
   /** Joins this line to its tool-usage.jsonl line. Absent in records written before tool usage was tracked. */
   runId?: string;
+  /**
+   * Display name of whoever the work item was assigned to when it was fetched,
+   * `null` when it was unassigned. Absent when the fetch failed and in records
+   * written before this was tracked.
+   */
+  assignedTo?: string | null;
 }
 
 /** An ADO identity as reported on work item revisions. */

@@ -286,6 +286,18 @@ describe('runTriagePipeline', () => {
     expect(ctx.type).toBe('Bug');
   });
 
+  test('the run carries who the work item was assigned to', async () => {
+    const deps = processorDeps({
+      getWorkItem: mock(() => Promise.resolve({
+        id: 100, rev: 1, url: '',
+        fields: { 'System.Title': 'Export drops line', 'System.AssignedTo': { displayName: 'Bo Lee', uniqueName: 'bo@x.com' } },
+      })),
+    });
+    const run = await runTriagePipeline(mockConfig(), 100, {}, deps, triageDeps(triage()));
+
+    expect(run.assignedTo).toBe('Bo Lee');
+  });
+
   test('a gated item skips the deep dive and scores triage hints', async () => {
     const tDeps = triageDeps(triage({ completeness: 'needs_info', questionsForReporter: ['Which bank?'] }));
     const run = await runTriagePipeline(mockConfig(), 100, {}, processorDeps(), tDeps);

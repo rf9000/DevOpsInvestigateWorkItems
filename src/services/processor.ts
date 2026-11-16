@@ -116,6 +116,7 @@ async function safeRecordCost(
   config: AppConfig,
   bugId: number,
   title: string | undefined,
+  assignedTo: string | null | undefined,
   spend: SpendTracker,
   collector: ToolUsageCollector | undefined,
   outcome: CostRecord['outcome'],
@@ -139,6 +140,7 @@ async function safeRecordCost(
       runId,
       workItemId: bugId,
       ...(title !== undefined ? { title } : {}),
+      ...(assignedTo !== undefined ? { assignedTo } : {}),
       outcome,
       variant: config.pipelineVariant,
       costUsd: spend.totalUsd(),
@@ -163,6 +165,8 @@ export interface PipelineResult {
   outcome: 'completed' | 'failed';
   /** Known once the work item is fetched; a failure before that has no title. */
   title?: string;
+  /** Who the work item was assigned to (display name), null when unassigned. Unknown until it is fetched. */
+  assignedTo?: string | null;
   /** The comment to post, as markdown. Only set when outcome is completed. */
   markdown?: string;
   error?: string;
@@ -177,6 +181,7 @@ export interface PipelineResult {
 
 interface LoadedWorkItem {
   title: string;
+  assignedTo: string | null;
   type: string;
   createdDate: string;
   description: string;
@@ -235,6 +240,7 @@ async function loadWorkItem(
 
   return {
     title: bugTitle,
+    assignedTo: assigneeName(workItem.fields['System.AssignedTo']),
     type: String(workItem.fields['System.WorkItemType'] ?? 'Bug'),
     createdDate: String(workItem.fields['System.CreatedDate'] ?? ''),
     // Strip HTML to plain text for cleaner prompt
@@ -243,6 +249,17 @@ async function loadWorkItem(
     images,
     discoveredSkills,
   };
+}
+
+// ADO returns System.AssignedTo as an identity object; an unassigned item has no field.
+function assigneeName(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() || null;
+  if (value && typeof value === 'object') {
+    const { displayName, uniqueName } = value as { displayName?: unknown; uniqueName?: unknown };
+    if (typeof displayName === 'string' && displayName.trim()) return displayName.trim();
+    if (typeof uniqueName === 'string' && uniqueName.trim()) return uniqueName.trim();
+  }
+  return null;
 }
 
 function reinvestigateFooter(config: AppConfig): string {
@@ -261,10 +278,12 @@ export async function runPipeline(
   const spend = createSpendTracker();
   const collector = createToolUsageCollector();
   let title: string | undefined;
+  let assignedTo: string | null | undefined;
 
   try {
     const item = await loadWorkItem(config, bugId, deps);
     title = item.title;
+    assignedTo = item.assignedTo;
 
     const context: InvestigationContext = {
       bugTitle: item.title,
@@ -280,17 +299,17 @@ export async function runPipeline(
     );
 
     if (!output || !output.trim()) {
-      return { outcome: 'failed', title, error: 'Investigation returned empty result', spend, collector };
+      return { outcome: 'failed', title, assignedTo, error: 'Investigation returned empty result', spend, collector };
     }
 
     // Strip any preamble before first ### header
     const headerIndex = output.indexOf('### ');
     const cleanedOutput = headerIndex > 0 ? output.slice(headerIndex) : output;
 
-    return { outcome: 'completed', title, markdown: cleanedOutput + reinvestigateFooter(config), spend, collector };
+    return { outcome: 'completed', title, assignedTo, markdown: cleanedOutput + reinvestigateFooter(config), spend, collector };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    return { outcome: 'failed', title, error: errorMsg, spend, collector };
+    return { outcome: 'failed', title, assignedTo, error: errorMsg, spend, collector };
   }
 }
 
@@ -316,10 +335,12 @@ export async function runTriagePipeline(
   const spend = createSpendTracker();
   const collector = createToolUsageCollector();
   let title: string | undefined;
+  let assignedTo: string | null | undefined;
 
   try {
     const item = await loadWorkItem(config, bugId, deps);
     title = item.title;
+    assignedTo = item.assignedTo;
 
     let comments: WorkItemComment[] = [];
     if (!options.replay) {
@@ -360,6 +381,7 @@ export async function runTriagePipeline(
     return {
       outcome: 'completed',
       title,
+      assignedTo,
       markdown: renderTriageReport(config, t, route, investigation) + reinvestigateFooter(config),
       spend,
       collector,
@@ -368,7 +390,7 @@ export async function runTriagePipeline(
     };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    return { outcome: 'failed', title, error: errorMsg, spend, collector };
+    return { outcome: 'failed', title, assignedTo, error: errorMsg, spend, collector };
   }
 }
 
@@ -384,12 +406,12 @@ export async function processBug(
   const run = config.pipelineVariant === 'triage'
     ? await runTriagePipeline(config, bugId, {}, deps, triageDeps)
     : await runPipeline(config, bugId, deps);
-  const { title, spend, collector } = run;
+  const { title, assignedTo, spend, collector } = run;
 
   if (run.outcome === 'failed' || run.markdown === undefined) {
     const errorMsg = run.error ?? 'unknown error';
     log(`  Bug #${bugId}: Error — ${errorMsg}`);
-    await safeRecordCost(deps, config, bugId, title, spend, collector, 'failed', trigger);
+    await safeRecordCost(deps, config, bugId, title, assignedTo, spend, collector, 'failed', trigger);
     return { bugId, investigated: false, error: errorMsg };
   }
 
@@ -402,12 +424,12 @@ export async function processBug(
     const commentHtml = await marked(run.markdown);
     await deps.addWorkItemComment(config, bugId, commentHtml);
     log(`  Bug #${bugId}: Investigation posted as comment`);
-    await safeRecordCost(deps, config, bugId, title, spend, collector, 'completed', trigger);
+    await safeRecordCost(deps, config, bugId, title, assignedTo, spend, collector, 'completed', trigger);
     return { bugId, investigated: true };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     log(`  Bug #${bugId}: Error — ${errorMsg}`);
-    await safeRecordCost(deps, config, bugId, title, spend, collector, 'failed', trigger);
+    await safeRecordCost(deps, config, bugId, title, assignedTo, spend, collector, 'failed', trigger);
     return { bugId, investigated: false, error: errorMsg };
   }
 }

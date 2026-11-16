@@ -448,6 +448,43 @@ describe('processBug cost ledger', () => {
     expect(records[0]!.perStage).toEqual({});
   });
 
+  test('the record names who the work item was assigned to', async () => {
+    const deps = makeDeps({
+      investigateBug: spendingInvestigation('report'),
+      getWorkItem: mock(() =>
+        Promise.resolve({
+          id: 100,
+          fields: {
+            'System.Title': 'Assigned bug',
+            'System.AssignedTo': { displayName: 'Ann Smith', uniqueName: 'ann@x.com' },
+          },
+          rev: 1,
+          url: 'https://example.com/100',
+        }),
+      ),
+    });
+
+    await processBug(mockConfig(), 100, deps);
+
+    expect(recorded(deps)[0]!.assignedTo).toBe('Ann Smith');
+  });
+
+  test('an unassigned work item is recorded as assigned to null', async () => {
+    const deps = makeDeps({ investigateBug: spendingInvestigation('report') });
+
+    await processBug(mockConfig(), 100, deps);
+
+    expect(recorded(deps)[0]!.assignedTo).toBeNull();
+  });
+
+  test('a failure fetching the work item records no assignee', async () => {
+    const deps = makeDeps({ getWorkItem: mock(() => Promise.reject(new Error('Work item not found'))) });
+
+    await processBug(mockConfig(), 100, deps);
+
+    expect('assignedTo' in recorded(deps)[0]!).toBe(false);
+  });
+
   test('a dry run writes no record', async () => {
     const deps = makeDeps({ investigateBug: spendingInvestigation('report') });
 
