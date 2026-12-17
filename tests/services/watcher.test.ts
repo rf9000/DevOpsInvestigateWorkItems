@@ -40,6 +40,7 @@ function makeDeps(overrides: Partial<WatcherDeps> = {}): WatcherDeps {
       Promise.resolve({ bugId: 0, investigated: true }),
     ),
     removeTagFromWorkItem: mock(() => Promise.resolve()),
+    hasAgentReport: mock(() => Promise.resolve(false)),
     ...overrides,
   };
 }
@@ -340,6 +341,68 @@ describe('runPollCycle', () => {
 
     expect(result.investigated).toBe(2);
     expect(deps.processBug).toHaveBeenCalledTimes(2);
+  });
+
+  test('new item that already has an agent report is skipped and marked processed', async () => {
+    const config = mockConfig();
+    const deps = makeDeps({
+      queryBugsUnderFeatures: mock(() => Promise.resolve([700, 701])),
+      hasAgentReport: mock((_cfg: AppConfig, id: number) => Promise.resolve(id === 700)),
+      processBug: mock((_cfg: AppConfig, bugId: number) =>
+        Promise.resolve({ bugId, investigated: true }),
+      ),
+    });
+
+    const result = await runPollCycle(config, stateStore, deps);
+
+    expect(result).toEqual({ investigated: 1, skipped: 1, errors: 0 });
+    const calls = (deps.processBug as ReturnType<typeof mock>).mock.calls;
+    expect(calls.map((c) => c[1])).toEqual([701]);
+    expect(stateStore.isProcessed(700)).toBe(true);
+    expect(stateStore.dailyInvestigationCount).toBe(1);
+  });
+
+  test('tagged item runs again without checking for an existing report', async () => {
+    const config = mockConfig();
+    const deps = makeDeps({
+      queryTaggedWorkItems: mock(() => Promise.resolve([710])),
+      hasAgentReport: mock(() => Promise.resolve(true)),
+      processBug: mock(() => Promise.resolve({ bugId: 710, investigated: true })),
+    });
+
+    const result = await runPollCycle(config, stateStore, deps);
+
+    expect(result.investigated).toBe(1);
+    expect(deps.hasAgentReport).not.toHaveBeenCalled();
+  });
+
+  test('failed report check does not run the item and leaves it for the next cycle', async () => {
+    const config = mockConfig();
+    const deps = makeDeps({
+      queryBugsUnderFeatures: mock(() => Promise.resolve([720])),
+      hasAgentReport: mock(() => Promise.reject(new Error('ADO 500'))),
+    });
+
+    const result = await runPollCycle(config, stateStore, deps);
+
+    expect(result).toEqual({ investigated: 0, skipped: 0, errors: 1 });
+    expect(deps.processBug).not.toHaveBeenCalled();
+    expect(stateStore.isProcessed(720)).toBe(false);
+  });
+
+  test('daily limit counts the remaining items after a skipped one', async () => {
+    const config = mockConfig({ maxInvestigationsPerDay: 1 });
+    const deps = makeDeps({
+      queryBugsUnderFeatures: mock(() => Promise.resolve([730, 731, 732, 733])),
+      hasAgentReport: mock((_cfg: AppConfig, id: number) => Promise.resolve(id === 730)),
+      processBug: mock((_cfg: AppConfig, bugId: number) =>
+        Promise.resolve({ bugId, investigated: true }),
+      ),
+    });
+
+    const result = await runPollCycle(config, stateStore, deps);
+
+    expect(result).toEqual({ investigated: 1, skipped: 3, errors: 0 });
   });
 
   test('prunes processed IDs not returned by current query', async () => {

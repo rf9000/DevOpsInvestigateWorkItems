@@ -28,6 +28,7 @@ import { appendToolUsage, createToolUsageCollector } from './tool-usage-collecto
 import type { ToolUsageCollector, ToolUsageRecord } from './tool-usage-collector.ts';
 import { appendCostRecord } from '../state/cost-ledger.ts';
 import { AUTOMATIC, lookupTriggeredBy } from '../utils/triggered-by.ts';
+import { REPORT_FOOTER_PHRASE } from '../utils/report-marker.ts';
 import { routeFor } from './triage-schemas.ts';
 import { renderTriageReport } from './report-renderer.ts';
 
@@ -263,7 +264,7 @@ function assigneeName(value: unknown): string | null {
 }
 
 function reinvestigateFooter(config: AppConfig): string {
-  return `\n\n---\n*If you want the agent to investigate again, tag the work item with: \`${config.reinvestigateTag}\`*`;
+  return `\n\n---\n*${REPORT_FOOTER_PHRASE}, tag the work item with: \`${config.reinvestigateTag}\`*`;
 }
 
 /**

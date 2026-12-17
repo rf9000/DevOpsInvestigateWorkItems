@@ -19,6 +19,7 @@ import {
   getPullRequestChangedFiles,
   getCommitChangedFiles,
   getWorkItemComments,
+  workItemHasCommentContaining,
   searchWorkItems,
 } from '../../src/sdk/azure-devops-client.ts';
 
@@ -899,6 +900,47 @@ describe('getWorkItemComments', () => {
 
     expect(result.map((c) => [c.author, c.text])).toEqual([['Ann', 'first'], ['Bo', 'second']]);
     expect(String(mockFn.mock.calls[0]![0])).toContain('wit/workitems/7/comments?$top=10&order=desc');
+  });
+});
+
+describe('workItemHasCommentContaining', () => {
+  test('finds the phrase inside HTML markup, ignoring case', async () => {
+    setMockFetch({
+      comments: [
+        { text: '<p>unrelated</p>' },
+        { text: '<hr><p><em>If you want the agent to investigate again, tag the work item with: <code>agent investigate</code></em></p>' },
+      ],
+    });
+
+    const result = await workItemHasCommentContaining(mockConfig(), 7, 'if you want the AGENT to investigate again');
+
+    expect(result).toBe(true);
+    expect(String(mockFn.mock.calls[0]![0])).toContain('wit/workitems/7/comments?$top=200&api-version');
+  });
+
+  test('returns false when no comment has the phrase', async () => {
+    setMockFetch({ comments: [{ text: '<p>Please investigate again</p>' }] });
+
+    expect(await workItemHasCommentContaining(mockConfig(), 7, 'If you want the agent to investigate again')).toBe(false);
+    expect(mockFn).toHaveBeenCalledTimes(1);
+  });
+
+  test('follows the continuation token to later pages', async () => {
+    setSequentialMockFetch(
+      { body: { comments: [{ text: '<p>newer</p>' }], continuationToken: 'next page' } },
+      { body: { comments: [{ text: '<p>the phrase is here</p>' }] } },
+    );
+
+    expect(await workItemHasCommentContaining(mockConfig(), 7, 'The Phrase')).toBe(true);
+    expect(mockFn).toHaveBeenCalledTimes(2);
+    expect(String(mockFn.mock.calls[1]![0])).toContain('&continuationToken=next%20page');
+  });
+
+  test('returns false for a work item without comments', async () => {
+    setMockFetch({ comments: [], continuationToken: 'stale' });
+
+    expect(await workItemHasCommentContaining(mockConfig(), 7, 'phrase')).toBe(false);
+    expect(mockFn).toHaveBeenCalledTimes(1);
   });
 });
 

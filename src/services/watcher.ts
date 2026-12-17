@@ -6,6 +6,7 @@ import { StateStore } from '../state/state-store.ts';
 import * as sdk from '../sdk/azure-devops-client.ts';
 import * as proc from './processor.ts';
 import type { ProcessorDeps, RunTrigger, TriageDeps } from './processor.ts';
+import { REPORT_FOOTER_PHRASE } from '../utils/report-marker.ts';
 
 export interface WatcherDeps {
   queryBugsUnderFeatures: (
@@ -31,6 +32,9 @@ export interface WatcherDeps {
     workItemId: number,
     tagToRemove: string,
   ) => Promise<void>;
+
+  /** Whether the work item already carries a report posted by the agent. */
+  hasAgentReport: (config: AppConfig, workItemId: number) => Promise<boolean>;
 }
 
 const defaultDeps: WatcherDeps = {
@@ -38,6 +42,7 @@ const defaultDeps: WatcherDeps = {
   queryTaggedWorkItems: sdk.queryTaggedWorkItems,
   processBug: proc.processBug,
   removeTagFromWorkItem: sdk.removeTagFromWorkItem,
+  hasAgentReport: (config, id) => sdk.workItemHasCommentContaining(config, id, REPORT_FOOTER_PHRASE),
 };
 
 function log(message: string): void {
@@ -86,12 +91,31 @@ export async function runPollCycle(
   let skipped = 0;
   let errors = 0;
 
-  for (const bugId of toInvestigate) {
+  for (const [index, bugId] of toInvestigate.entries()) {
     // 4. Check daily limit
     if (!stateStore.canInvestigateToday(config.maxInvestigationsPerDay)) {
       log(`Daily investigation limit reached (${config.maxInvestigationsPerDay}). Skipping remaining bugs.`);
-      skipped += toInvestigate.length - (investigated + errors);
+      skipped += toInvestigate.length - index;
       break;
+    }
+
+    // 5. An item that already has a report only runs again when someone tags it.
+    // The local state cannot answer this: it forgets items that leave the query
+    // and is not shared between instances.
+    if (!taggedSet.has(bugId)) {
+      try {
+        if (await deps.hasAgentReport(config, bugId)) {
+          log(`Bug #${bugId}: Already has an agent report — skipping. Tag with "${config.reinvestigateTag}" to run again.`);
+          stateStore.markProcessed(bugId);
+          skipped++;
+          continue;
+        }
+      } catch (err) {
+        // Not knowing is no reason to pay for a second report; try again next cycle.
+        log(`Bug #${bugId}: Could not check for an existing report — ${err}`);
+        errors++;
+        continue;
+      }
     }
 
     try {

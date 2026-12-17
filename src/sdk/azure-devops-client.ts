@@ -403,6 +403,35 @@ export async function getWorkItemComments(
     .reverse();
 }
 
+interface CommentsPageResponse extends CommentsResponse {
+  continuationToken?: string;
+}
+
+/**
+ * Whether any comment on the work item contains the phrase, ignoring case
+ * and HTML markup. Reads every page: an old comment counts as much as a new one.
+ */
+export async function workItemHasCommentContaining(
+  config: AppConfig,
+  workItemId: number,
+  phrase: string,
+): Promise<boolean> {
+  const needle = phrase.toLowerCase();
+  let token: string | undefined;
+  do {
+    const next = token ? `&continuationToken=${encodeURIComponent(token)}` : '';
+    const path = `wit/workitems/${workItemId}/comments?$top=200${next}&api-version=7.0-preview.4`;
+    const data = await adoFetchWithRetry<CommentsPageResponse>(config, path);
+    const comments = data.comments ?? [];
+    if (comments.some((c) => stripHtmlToText(c.text ?? '').toLowerCase().includes(needle))) {
+      return true;
+    }
+    // An empty page with a token would loop forever.
+    token = comments.length > 0 ? data.continuationToken : undefined;
+  } while (token);
+  return false;
+}
+
 /** The work item's revision history, oldest first. */
 export async function getWorkItemUpdates(
   config: AppConfig,
